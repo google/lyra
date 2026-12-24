@@ -17,12 +17,13 @@
 #ifndef LYRA_PACKET_H_
 #define LYRA_PACKET_H_
 
+#include <algorithm>
 #include <bitset>
 #include <climits>
-#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -55,24 +56,134 @@ class Packet : public PacketInterface {
 
   std::vector<uint8_t> PackQuantized(
       const std::string& quantized_string) override {
+    const int packet_size = PacketSize();
+    std::vector<uint8_t> byte_array(packet_size, 0);
+    if (packet_size == 0) {
+      // Validate characters matching std::bitset<MaxNumPacketBits> semantics.
+      const size_t check_len = std::min(quantized_string.size(),
+                                        static_cast<size_t>(MaxNumPacketBits));
+      for (size_t i = 0; i < check_len; ++i) {
+        if (static_cast<unsigned char>(quantized_string[i] - '0') > 1u) {
+          throw std::invalid_argument("Invalid bit character in packet.");
+        }
+      }
+      return byte_array;
+    }
+
+    // Fast path: standard Lyra case where quantized_string has exact length
+    // num_quantized_bits_.
+    if (quantized_string.size() == static_cast<size_t>(num_quantized_bits_)) {
+      const char* src = quantized_string.data();
+      uint8_t* dst = byte_array.data();
+      int b = num_header_bits_ / CHAR_BIT;
+      const int header_rem = num_header_bits_ % CHAR_BIT;
+      int k = 0;
+      unsigned bad = 0;
+
+      if (header_rem != 0 && k < num_quantized_bits_) {
+        unsigned acc = 0;
+        for (int bit_in_byte = header_rem;
+             bit_in_byte < CHAR_BIT && k < num_quantized_bits_;
+             ++bit_in_byte, ++k) {
+          const unsigned bit = static_cast<unsigned char>(src[k] - '0');
+          bad |= bit;
+          acc |= bit << (CHAR_BIT - 1 - bit_in_byte);
+        }
+        dst[b++] = static_cast<uint8_t>(acc);
+      }
+
+      while (k + CHAR_BIT <= num_quantized_bits_) {
+        const unsigned c0 = static_cast<unsigned char>(src[k] - '0');
+        const unsigned c1 = static_cast<unsigned char>(src[k + 1] - '0');
+        const unsigned c2 = static_cast<unsigned char>(src[k + 2] - '0');
+        const unsigned c3 = static_cast<unsigned char>(src[k + 3] - '0');
+        const unsigned c4 = static_cast<unsigned char>(src[k + 4] - '0');
+        const unsigned c5 = static_cast<unsigned char>(src[k + 5] - '0');
+        const unsigned c6 = static_cast<unsigned char>(src[k + 6] - '0');
+        const unsigned c7 = static_cast<unsigned char>(src[k + 7] - '0');
+        bad |= (c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7);
+        dst[b++] =
+            static_cast<uint8_t>((c0 << 7) | (c1 << 6) | (c2 << 5) | (c3 << 4) |
+                                 (c4 << 3) | (c5 << 2) | (c6 << 1) | c7);
+        k += CHAR_BIT;
+      }
+
+      if (k < num_quantized_bits_) {
+        unsigned acc = 0;
+        for (int bit_in_byte = 0; k < num_quantized_bits_; ++bit_in_byte, ++k) {
+          const unsigned bit = static_cast<unsigned char>(src[k] - '0');
+          bad |= bit;
+          acc |= bit << (CHAR_BIT - 1 - bit_in_byte);
+        }
+        dst[b] = static_cast<uint8_t>(acc);
+      }
+
+      if (bad > 1u) {
+        throw std::invalid_argument("Invalid bit character in packet.");
+      }
+      return byte_array;
+    }
+
+    // Fallback for non-standard string lengths (left-padded or truncated to
+    // match std::bitset<MaxNumPacketBits>(quantized_string) exactly).
     const std::bitset<MaxNumPacketBits> quantized_features(quantized_string);
     return Pack(quantized_features);
   }
 
   std::optional<std::string> UnpackPacket(
       const absl::Span<const uint8_t> packet) override {
-    if (packet.length() != PacketSize()) {
+    const int packet_size = PacketSize();
+    if (packet.length() != static_cast<size_t>(packet_size)) {
       LOG(ERROR) << "Packet of unexpected length: " << packet.length();
       return std::nullopt;
     }
-    std::bitset<MaxNumPacketBits> quantized_features = UnpackFeatures(packet);
-    return quantized_features.to_string().substr(MaxNumPacketBits -
-                                                 num_quantized_bits_);
+    std::string result(num_quantized_bits_, '0');
+    if (num_quantized_bits_ == 0) {
+      return result;
+    }
+
+    const uint8_t* src = packet.data();
+    char* dst = &result[0];
+    int b = num_header_bits_ / CHAR_BIT;
+    const int header_rem = num_header_bits_ % CHAR_BIT;
+    int k = 0;
+
+    if (header_rem != 0) {
+      const uint8_t byte = src[b++];
+      for (int bit_in_byte = header_rem;
+           bit_in_byte < CHAR_BIT && k < num_quantized_bits_;
+           ++bit_in_byte, ++k) {
+        dst[k] = static_cast<char>(
+            '0' + ((byte >> (CHAR_BIT - 1 - bit_in_byte)) & 1));
+      }
+    }
+
+    while (k + CHAR_BIT <= num_quantized_bits_) {
+      const uint8_t byte = src[b++];
+      dst[k] = static_cast<char>('0' + ((byte >> 7) & 1));
+      dst[k + 1] = static_cast<char>('0' + ((byte >> 6) & 1));
+      dst[k + 2] = static_cast<char>('0' + ((byte >> 5) & 1));
+      dst[k + 3] = static_cast<char>('0' + ((byte >> 4) & 1));
+      dst[k + 4] = static_cast<char>('0' + ((byte >> 3) & 1));
+      dst[k + 5] = static_cast<char>('0' + ((byte >> 2) & 1));
+      dst[k + 6] = static_cast<char>('0' + ((byte >> 1) & 1));
+      dst[k + 7] = static_cast<char>('0' + (byte & 1));
+      k += CHAR_BIT;
+    }
+
+    if (k < num_quantized_bits_) {
+      const uint8_t byte = src[b];
+      for (int bit_in_byte = 0; k < num_quantized_bits_; ++bit_in_byte, ++k) {
+        dst[k] = static_cast<char>(
+            '0' + ((byte >> (CHAR_BIT - 1 - bit_in_byte)) & 1));
+      }
+    }
+    return result;
   }
 
   int PacketSize() const override {
-    return static_cast<int>(std::ceil(
-        static_cast<float>(num_quantized_bits_ + num_header_bits_) / CHAR_BIT));
+    const int total_bits = num_quantized_bits_ + num_header_bits_;
+    return (total_bits + CHAR_BIT - 1) / CHAR_BIT;
   }
 
  private:
@@ -96,9 +207,7 @@ class Packet : public PacketInterface {
 
     std::bitset<MaxNumPacketBits> packet_bits =
         GeneratePacketBits(quantized_features);
-    std::vector<uint8_t> byte_array(
-        static_cast<int>(std::ceil(static_cast<float>(total_num_packet_bits) /
-                                   static_cast<float>(CHAR_BIT))));
+    std::vector<uint8_t> byte_array(PacketSize());
 
     // Shift the quantized bits into their proper byte in byte_array. The
     // leftmost bits of quantized will occupy byte_array.at(num_header_bits_)
@@ -119,30 +228,6 @@ class Packet : public PacketInterface {
     }
 
     return byte_array;
-  }
-
-  // Unpacks the bytes from a packet into a bitset representing the indices of
-  // the transformed features.
-  std::bitset<MaxNumPacketBits> UnpackFeatures(
-      const absl::Span<const uint8_t> encoded) {
-    std::bitset<MaxNumPacketBits> quantized_features(0);
-    int left_shift_amount = num_quantized_bits_ + num_header_bits_ - CHAR_BIT;
-    // Shift each byte from packet into its proper place in quantized_features
-    // where the first bit of quantized data occurs after the header bits.
-    for (uint8_t packet_byte : encoded) {
-      std::bitset<MaxNumPacketBits> shifted_packet_data(packet_byte);
-      if (left_shift_amount >= 0) {
-        shifted_packet_data <<= left_shift_amount;
-      } else {
-        // When the quantized bits do not take up the entire last byte, shift
-        // the bits so they take up the upper part of the last byte.
-        shifted_packet_data >>= -left_shift_amount;
-      }
-      quantized_features |= shifted_packet_data;
-      left_shift_amount -= CHAR_BIT;
-    }
-
-    return quantized_features;
   }
 
   // Combine header and quantized features into a bitset.

@@ -299,6 +299,40 @@ TEST_F(PacketTest, PackBigHeader) {
       encoded, quantized.to_string(), kNumHeaderBitsTest, kNumQuantizedBits));
 }
 
+TEST_F(PacketTest, LyraBitratesRoundTrip) {
+  for (int num_bits : {64, 120, 184}) {
+    auto packet = Packet<184>::Create(0, num_bits);
+    ASSERT_NE(packet, nullptr);
+    std::string bits(num_bits, '0');
+    for (int i = 0; i < num_bits; ++i) {
+      bits[i] = ((i * 7 + 3) % 3 == 0) ? '1' : '0';
+    }
+    const std::vector<uint8_t> encoded = packet->PackQuantized(bits);
+    ASSERT_EQ(encoded.size(), static_cast<size_t>(num_bits / CHAR_BIT));
+    const auto decoded = packet->UnpackPacket(absl::MakeConstSpan(encoded));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded.value(), bits);
+  }
+}
+
+TEST_F(PacketTest, EmptyPacketAndShortStringPadding) {
+  auto empty_pkt = Packet<0>::Create(0, 0);
+  ASSERT_NE(empty_pkt, nullptr);
+  const auto empty_encoded = empty_pkt->PackQuantized("");
+  EXPECT_TRUE(empty_encoded.empty());
+  const auto empty_unpacked =
+      empty_pkt->UnpackPacket(absl::MakeConstSpan(empty_encoded));
+  ASSERT_TRUE(empty_unpacked.has_value());
+  EXPECT_EQ(empty_unpacked.value(), "");
+
+  auto short_pkt = Packet<64>::Create(3, 13);
+  ASSERT_NE(short_pkt, nullptr);
+  const auto encoded = short_pkt->PackQuantized("1011");
+  const auto unpacked = short_pkt->UnpackPacket(absl::MakeConstSpan(encoded));
+  ASSERT_TRUE(unpacked.has_value());
+  EXPECT_EQ(unpacked.value(), "0000000001011");
+}
+
 }  // namespace
 }  // namespace codec
 }  // namespace chromemedia
