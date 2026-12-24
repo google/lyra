@@ -41,7 +41,13 @@ class Packet : public PacketInterface {
  public:
   static std::unique_ptr<Packet<MaxNumPacketBits>> Create(
       int num_header_bits, int num_quantized_bits) {
-    if (num_header_bits + num_quantized_bits > MaxNumPacketBits) {
+    if (num_header_bits < 0 || num_quantized_bits < 0) {
+      LOG(ERROR) << "Header bits (" << num_header_bits
+                 << ") and quantized bits (" << num_quantized_bits
+                 << ") must be non-negative.";
+      return nullptr;
+    }
+    if (num_header_bits > MaxNumPacketBits - num_quantized_bits) {
       LOG(ERROR) << "The sum of header bits (" << num_header_bits
                  << ") and quantized bits (" << num_quantized_bits
                  << ") has to be lower than the maximum packet bits ("
