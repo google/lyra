@@ -195,6 +195,33 @@ TEST_F(NoiseEstimatorTest, NoiseIdentification) {
   EXPECT_FALSE(noise_estimator_peer.ComputeIsNoise(periodic_signal_features));
 }
 
+TEST(NoiseEstimatorValidationTest, CreateWithInvalidRateOrHopReturnsNullptr) {
+  EXPECT_EQ(NoiseEstimator::Create(/*sample_rate_hz=*/0, kTestNumSamplesPerHop,
+                                   kTestNumSamplesPerWindow, kTestNumFeatures),
+            nullptr);
+  EXPECT_EQ(NoiseEstimator::Create(kInternalSampleRateHz,
+                                   /*num_samples_per_hop=*/0,
+                                   kTestNumSamplesPerWindow, kTestNumFeatures),
+            nullptr);
+}
+
+TEST(NoiseEstimatorValidationTest, LongHopDoesNotDivideByZero) {
+  // Hop > 2 seconds: std::round(1.0f / kNumSecondsPerHop) rounds to 0 unless
+  // clamped to at least 1, causing SIGFPE in UpdateNoiseEstimate().
+  constexpr int kSampleRateHz = 1000;
+  constexpr int kLongHopSamples = 2500;
+  constexpr int kNumFeatures = 10;
+  auto estimator = NoiseEstimator::Create(kSampleRateHz, kLongHopSamples,
+                                          kLongHopSamples, kNumFeatures);
+  ASSERT_NE(estimator, nullptr);
+  std::vector<int16_t> samples(kLongHopSamples, 0);
+  for (int i = 0; i < kLongHopSamples; ++i) {
+    samples[i] = static_cast<int16_t>(((i * 97) % 10001) - 5000);
+  }
+  EXPECT_TRUE(estimator->ReceiveSamples(samples));
+  EXPECT_TRUE(estimator->ReceiveSamples(samples));
+}
+
 }  // namespace
 }  // namespace codec
 }  // namespace chromemedia

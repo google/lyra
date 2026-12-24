@@ -98,6 +98,11 @@ std::vector<float> SmoothingFactor(float max_smoothing,
 std::unique_ptr<NoiseEstimator> NoiseEstimator::Create(
     int sample_rate_hz, int num_samples_per_hop, int num_samples_per_window,
     int num_features) {
+  if (sample_rate_hz <= 0 || num_samples_per_hop <= 0) {
+    LOG(ERROR) << "Sample rate (" << sample_rate_hz << ") and hop length ("
+               << num_samples_per_hop << ") must be positive.";
+    return nullptr;
+  }
   const float kNumSecondsPerHop =
       static_cast<float>(num_samples_per_hop) / sample_rate_hz;
 
@@ -113,9 +118,10 @@ std::unique_ptr<NoiseEstimator> NoiseEstimator::Create(
   const float kMaxSmoothingHalflifeSecs = 0.7f;
   const float kUpdateTimeSecs = 1.f;
   const float kBoundHalfLifeSecs = 1.f;
+  const int num_hops_per_update = std::max(
+      1, static_cast<int>(std::round(kUpdateTimeSecs / kNumSecondsPerHop)));
   return absl::WrapUnique(new NoiseEstimator(
-      num_samples_per_hop, std::round(kUpdateTimeSecs / kNumSecondsPerHop),
-      num_features,
+      num_samples_per_hop, num_hops_per_update, num_features,
       std::pow(0.5f, kNumSecondsPerHop / kMaxSmoothingHalflifeSecs),
       std::pow(0.5f, kNumSecondsPerHop / kBoundHalfLifeSecs),
       std::move(log_mel_spectrogram_extractor)));
@@ -142,11 +148,12 @@ NoiseEstimator::NoiseEstimator(int num_samples_per_hop, int num_hops_per_update,
 }
 
 bool NoiseEstimator::ReceiveSamples(const absl::Span<const int16_t> samples) {
-  if (samples.size() + next_sample_in_hop_ > num_samples_per_hop_) {
+  if (samples.size() >
+      static_cast<size_t>(num_samples_per_hop_ - next_sample_in_hop_)) {
     LOG(ERROR) << "Buffer overflow in NoiseEstimator. Max sample"
                << " vector size is " << num_samples_per_hop_ << " but "
                << samples.size() << " were passed in and "
-               << past_samples_hop_.size() << " were already in the buffer.";
+               << next_sample_in_hop_ << " were already in the buffer.";
     return false;
   }
   std::copy(samples.begin(), samples.end(),
