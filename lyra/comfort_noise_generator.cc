@@ -38,6 +38,12 @@ namespace codec {
 std::unique_ptr<ComfortNoiseGenerator> ComfortNoiseGenerator::Create(
     int sample_rate_hz, int num_samples_per_hop, int window_length_samples,
     int num_mel_bins) {
+  if (window_length_samples < num_samples_per_hop) {
+    LOG(ERROR) << "Window length samples was " << window_length_samples
+               << " but must be >= hop length samples which was "
+               << num_samples_per_hop;
+    return nullptr;
+  }
   const int kFftSize = static_cast<int>(
       audio_dsp::NextPowerOfTwo(static_cast<unsigned>(window_length_samples)));
   const int kNumFftBins = kFftSize / 2 + 1;
@@ -79,6 +85,13 @@ bool ComfortNoiseGenerator::RunConditioning(
 
 std::optional<std::vector<int16_t>> ComfortNoiseGenerator::RunModel(
     int num_samples) {
+  if (static_cast<size_t>(next_sample_in_hop() + num_samples) >
+      reconstructed_samples_.size()) {
+    LOG(ERROR) << "Requested " << num_samples << " samples at offset "
+               << next_sample_in_hop() << " but only "
+               << reconstructed_samples_.size() << " were reconstructed.";
+    return std::nullopt;
+  }
   return std::vector<int16_t>(
       reconstructed_samples_.begin() + next_sample_in_hop(),
       reconstructed_samples_.begin() + next_sample_in_hop() + num_samples);
