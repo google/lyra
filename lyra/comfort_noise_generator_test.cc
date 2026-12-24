@@ -138,6 +138,21 @@ TEST(ComfortNoiseGeneratorTest, GeneratedNoiseHasSimilarFeatures) {
   EXPECT_LT(spectral_distance.value(), 0.7f);
 }
 
+TEST(ComfortNoiseGeneratorTest, WindowShorterThanHopReturnsNullptr) {
+  // When num_samples_per_hop exceeds the inverse-FFT size derived from
+  // window_length_samples, InverseSpectrogram outputs fewer than
+  // num_samples_per_hop samples and RunModel() would over-read
+  // reconstructed_samples_.
+  auto generator = ComfortNoiseGenerator::Create(
+      kTestSampleRate, /*num_samples_per_hop=*/20,
+      /*window_length_samples=*/10, /*num_mel_bins=*/4);
+  if (generator != nullptr) {
+    ASSERT_TRUE(generator->AddFeatures(std::vector<float>(4, 0.f)));
+    (void)generator->GenerateSamples(20);
+  }
+  EXPECT_EQ(generator, nullptr);
+}
+
 }  // namespace
 }  // namespace codec
 }  // namespace chromemedia
