@@ -667,6 +667,7 @@ cc_test(
         ":feature_extractor_interface",
         ":lyra_config",
         ":lyra_encoder",
+        ":noise_estimator",
         ":noise_estimator_interface",
         ":packet",
         ":resampler_interface",
