@@ -169,6 +169,33 @@ TEST_F(NoiseEstimatorTest, FiveSecondsSilence) {
   }
 }
 
+TEST_F(NoiseEstimatorTest, FusedUpdatePreservesResetAndBoundInvariants) {
+  auto feature_extractor = LogMelSpectrogramExtractorImpl::Create(
+      kInternalSampleRateHz, kTestNumSamplesPerHop, kTestNumSamplesPerWindow,
+      kTestNumFeatures);
+  ASSERT_NE(feature_extractor, nullptr);
+  const float max_smoothing = std::pow(0.5f, 1.f / 20.f);
+  const float bound_decay = std::pow(0.5f, 1.f / 50.f);
+  NoiseEstimatorPeer peer(kTestNumSamplesPerHop, /*num_hops_per_update=*/5,
+                          kTestNumFeatures, max_smoothing, bound_decay,
+                          std::move(feature_extractor));
+
+  // Drive past multiple update periods so both reset (num_hops_received == 0)
+  // and non-reset branches execute and verify exact acceptance/rejection.
+  const std::vector<float> base_noise = BaseNoise();
+  for (int hop = 0; hop < 30; ++hop) {
+    std::vector<float> frame = base_noise;
+    for (int i = 0; i < kTestNumFeatures; ++i) {
+      frame[i] += 0.05f * (((hop + i) % 5) - 2);
+    }
+    peer.UpdateNoiseEstimate(frame);
+  }
+  EXPECT_TRUE(peer.ComputeIsNoise(base_noise));
+  std::vector<float> speech = base_noise;
+  speech[0] += 0.5f;
+  EXPECT_FALSE(peer.ComputeIsNoise(speech));
+}
+
 TEST_F(NoiseEstimatorTest, NoiseIdentification) {
   auto feature_extractor = LogMelSpectrogramExtractorImpl::Create(
       kInternalSampleRateHz, kTestNumSamplesPerHop, kTestNumSamplesPerWindow,
