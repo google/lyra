@@ -32,6 +32,10 @@ std::optional<float> LogSpectralDistance(
     LOG(ERROR) << "Spectrum sizes are not equal.";
     return std::nullopt;
   }
+  if (num_features == 0) {
+    LOG(ERROR) << "Spectra must not be empty.";
+    return std::nullopt;
+  }
   float log_spectral_distance = 0.f;
   for (int i = 0; i < num_features; ++i) {
     log_spectral_distance +=

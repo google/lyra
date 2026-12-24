@@ -53,6 +53,9 @@ inline int ConvertNumSamplesBetweenSampleRate(int source_num_samples,
 template <typename T>
 typename std::enable_if<std::is_floating_point<T>::value, int16_t>::type
 ClipToInt16Scalar(T unit_value) {
+  if (std::isnan(unit_value)) {
+    return 0;
+  }
   unit_value =
       std::max(unit_value, static_cast<T>(std::numeric_limits<int16_t>::min()));
   return std::min(unit_value,
