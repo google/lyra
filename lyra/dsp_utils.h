@@ -65,10 +65,13 @@ template <typename T>
 typename std::enable_if<std::is_floating_point<T>::value,
                         std::vector<int16_t>>::type
 ClipToInt16(const absl::Span<const T> input) {
-  std::vector<int16_t> output;
-  output.reserve(input.size());
-  std::transform(input.begin(), input.end(), std::back_inserter(output),
-                 ClipToInt16Scalar<T>);
+  const size_t n = input.size();
+  std::vector<int16_t> output(n);
+  const T* src = input.data();
+  int16_t* dst = output.data();
+  for (size_t i = 0; i < n; ++i) {
+    dst[i] = ClipToInt16Scalar<T>(src[i]);
+  }
   return output;
 }
 
@@ -82,7 +85,9 @@ UnitToInt16Scalar(T value) {
   // First, scale |value| linearly to int16 ranges.
   // The unary negation is used here to scale by the negative min int16_t value,
   // which has a greater absolute value than the max.
-  T int16_range_value = value * (-std::numeric_limits<int16_t>().min());
+  constexpr T kInt16Scale = static_cast<T>(
+      -static_cast<int32_t>(std::numeric_limits<int16_t>::min()));
+  T int16_range_value = value * kInt16Scale;
   // If value was outside the [-1, 1), clip to the min/max value.
   return ClipToInt16Scalar(int16_range_value);
 }
@@ -93,10 +98,13 @@ template <typename T>
 typename std::enable_if<std::is_floating_point<T>::value,
                         std::vector<int16_t>>::type
 UnitToInt16(const absl::Span<const T> input) {
-  std::vector<int16_t> output;
-  output.reserve(input.size());
-  std::transform(input.begin(), input.end(), std::back_inserter(output),
-                 UnitToInt16Scalar<T>);
+  const size_t n = input.size();
+  std::vector<int16_t> output(n);
+  const T* src = input.data();
+  int16_t* dst = output.data();
+  for (size_t i = 0; i < n; ++i) {
+    dst[i] = UnitToInt16Scalar<T>(src[i]);
+  }
   return output;
 }
 
@@ -104,7 +112,13 @@ UnitToInt16(const absl::Span<const T> input) {
 template <typename T>
 typename std::enable_if<std::is_floating_point<T>::value, T>::type
 Int16ToUnitScalar(int16_t integer) {
-  return -static_cast<T>(integer) / std::numeric_limits<int16_t>().min();
+  // 1 / 32768 = 2^-15 is exact in IEEE-754 float and double, so multiplication
+  // is bit-exact with dividing by -std::numeric_limits<int16_t>::min() across
+  // all 65,536 int16_t values (including 0 -> +0.0).
+  constexpr T kInvInt16Scale =
+      static_cast<T>(1.0) / static_cast<T>(-static_cast<int32_t>(
+                                std::numeric_limits<int16_t>::min()));
+  return static_cast<T>(integer) * kInvInt16Scale;
 }
 
 // Converts from a vector of 16-bit integers to a vector of unit-floats or
@@ -112,10 +126,13 @@ Int16ToUnitScalar(int16_t integer) {
 template <typename T>
 typename std::enable_if<std::is_floating_point<T>::value, std::vector<T>>::type
 Int16ToUnit(const absl::Span<const int16_t> input) {
-  std::vector<T> output;
-  output.reserve(input.size());
-  std::transform(input.begin(), input.end(), std::back_inserter(output),
-                 Int16ToUnitScalar<T>);
+  const size_t n = input.size();
+  std::vector<T> output(n);
+  const int16_t* src = input.data();
+  T* dst = output.data();
+  for (size_t i = 0; i < n; ++i) {
+    dst[i] = Int16ToUnitScalar<T>(src[i]);
+  }
   return output;
 }
 
