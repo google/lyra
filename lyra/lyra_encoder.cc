@@ -79,7 +79,7 @@ std::unique_ptr<LyraEncoder> LyraEncoder::Create(
   std::unique_ptr<NoiseEstimatorInterface> noise_estimator = nullptr;
   if (enable_dtx) {
     noise_estimator = NoiseEstimator::Create(
-        sample_rate_hz, GetNumSamplesPerHop(kInternalSampleRateHz),
+        kInternalSampleRateHz, GetNumSamplesPerHop(kInternalSampleRateHz),
         GetNumSamplesPerWindow(kInternalSampleRateHz), kNumMelBins);
     if (noise_estimator == nullptr) {
       LOG(ERROR) << "Could not create Noise Estimator.";

@@ -32,6 +32,7 @@
 #include "include/ghc/filesystem.hpp"
 #include "lyra/feature_extractor_interface.h"
 #include "lyra/lyra_config.h"
+#include "lyra/noise_estimator.h"
 #include "lyra/noise_estimator_interface.h"
 #include "lyra/packet.h"
 #include "lyra/resampler_interface.h"
@@ -65,6 +66,11 @@ class LyraEncoderPeer {
   }
 
   bool set_bitrate(int bitrate) { return encoder_.set_bitrate(bitrate); }
+
+  static NoiseEstimatorInterface* GetNoiseEstimator(
+      const LyraEncoder& encoder) {
+    return encoder.noise_estimator_.get();
+  }
 
  private:
   LyraEncoder encoder_;
@@ -313,6 +319,39 @@ TEST_P(LyraEncoderTest, GoodCreationParametersReturnNotNullptr) {
             LyraEncoder::Create(external_sample_rate_hz_, kNumChannels,
                                 GetBitrate(num_quantized_bits_),
                                 /*enable_dtx=*/true, valid_model_path));
+}
+
+TEST_P(LyraEncoderTest, DtxNoiseEstimatorUsesInternalSampleRate) {
+  const auto valid_model_path =
+      ghc::filesystem::current_path() / "lyra/model_coeffs";
+  auto encoder = LyraEncoder::Create(external_sample_rate_hz_, kNumChannels,
+                                     GetBitrate(num_quantized_bits_),
+                                     /*enable_dtx=*/true, valid_model_path);
+  ASSERT_NE(encoder, nullptr);
+  NoiseEstimatorInterface* encoder_noise_estimator =
+      LyraEncoderPeer::GetNoiseEstimator(*encoder);
+  ASSERT_NE(encoder_noise_estimator, nullptr);
+
+  auto expected_noise_estimator = NoiseEstimator::Create(
+      kInternalSampleRateHz, GetNumSamplesPerHop(kInternalSampleRateHz),
+      GetNumSamplesPerWindow(kInternalSampleRateHz), kNumMelBins);
+  ASSERT_NE(expected_noise_estimator, nullptr);
+
+  // Feed identical 16 kHz internal hops (the rate passed to noise_estimator_
+  // after resampling in LyraEncoder::Encode) and verify identical DTX state.
+  std::vector<int16_t> hop(internal_num_samples_per_hop_);
+  for (int frame = 0; frame < 30; ++frame) {
+    for (int i = 0; i < internal_num_samples_per_hop_; ++i) {
+      const int idx = frame * internal_num_samples_per_hop_ + i;
+      hop[i] = static_cast<int16_t>(((idx * 733 + 17) % 16001) - 8000);
+    }
+    ASSERT_TRUE(encoder_noise_estimator->ReceiveSamples(hop));
+    ASSERT_TRUE(expected_noise_estimator->ReceiveSamples(hop));
+  }
+  EXPECT_EQ(encoder_noise_estimator->noise_estimate(),
+            expected_noise_estimator->noise_estimate());
+  EXPECT_EQ(encoder_noise_estimator->is_noise(),
+            expected_noise_estimator->is_noise());
 }
 
 TEST_P(LyraEncoderTest, BadCreationParametersReturnNullptr) {
