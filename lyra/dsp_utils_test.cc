@@ -40,6 +40,13 @@ TEST(DspUtilTest, LogSpectralDistanceTest) {
   EXPECT_NEAR(log_spectral_distance.value(), 10.0f, 0.0001);
 }
 
+TEST(DspUtilTest, LogSpectralDistanceEmptySpectraReturnsNullopt) {
+  const std::vector<float> empty_spectrum;
+  EXPECT_FALSE(LogSpectralDistance(absl::MakeConstSpan(empty_spectrum),
+                                   absl::MakeConstSpan(empty_spectrum))
+                   .has_value());
+}
+
 using FloatingPointTypes = testing::Types<float, double>;
 template <typename T>
 class ConversionTest : public ::testing::Test {};
@@ -78,6 +85,14 @@ TYPED_TEST(ConversionTest, ClipToInt16ScalarTestBoundaryIdentity) {
   const int16_t kMinBoundary = ClipToInt16Scalar(
       static_cast<TypeParam>(std::numeric_limits<int16_t>::min()));
   EXPECT_EQ(kMinBoundary, std::numeric_limits<int16_t>::min());
+}
+
+TYPED_TEST(ConversionTest, ClipToInt16ScalarTestNanReturnsZero) {
+  EXPECT_EQ(ClipToInt16Scalar(std::numeric_limits<TypeParam>::quiet_NaN()), 0);
+}
+
+TYPED_TEST(ConversionTest, UnitToInt16ScalarTestNanReturnsZero) {
+  EXPECT_EQ(UnitToInt16Scalar(std::numeric_limits<TypeParam>::quiet_NaN()), 0);
 }
 
 TYPED_TEST(ConversionTest, UnitToInt16ScalarTestExtremeValues) {
