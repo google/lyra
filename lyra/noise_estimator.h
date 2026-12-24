@@ -79,6 +79,7 @@ class NoiseEstimator : public NoiseEstimatorInterface {
   const int num_hops_per_update_;
   const float max_smoothing_;
   const float bound_decay_factor_;
+  const double log_num_features_;
   std::vector<float> smoothed_power_;
   std::vector<float> squared_smoothed_power_;
   std::vector<float> tmp_min_smoothed_power_;

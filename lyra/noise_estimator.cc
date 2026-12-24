@@ -33,65 +33,8 @@ namespace chromemedia {
 namespace codec {
 namespace {
 
-inline float Average(const std::vector<float>& to_average) {
-  return std::accumulate(to_average.begin(), to_average.end(), 0.f) /
-         static_cast<float>(to_average.size());
-}
-
-// Places the element-wise min between |vector_1| and |vector_2| in
-// |assignable|. Assignable may point to either |vector_1| or |vector_2|, or
-// may be a different vector.
-void ElementWiseMin(const std::vector<float>& vector_1,
-                    const std::vector<float>& vector_2,
-                    std::vector<float>* assignable) {
-  std::transform(vector_1.begin(), vector_1.end(), vector_2.begin(),
-                 assignable->begin(),
-                 [](float a, float b) { return std::min(a, b); });
-}
-
-// Updates the minimum value per frequency efficiently.
-void UpdateMinAndTemp(uint64_t num_hops_received,
-                      const std::vector<float>& smoothed_power,
-                      std::vector<float>* min_power,
-                      std::vector<float>* tmp_min_power) {
-  if (num_hops_received == 0) {
-    ElementWiseMin(*tmp_min_power, smoothed_power, min_power);
-    *tmp_min_power = smoothed_power;
-  } else {
-    ElementWiseMin(*min_power, smoothed_power, min_power);
-    ElementWiseMin(*tmp_min_power, smoothed_power, tmp_min_power);
-  }
-}
-
-// The smoothing factor weighs how much the smoothed power calculation should
-// track the current power in a frequency band at a given hop and takes
-// values on the interval (0, |max_smoothing|].
-// Values closer to 1 indicate |smoothed_power| should be heavily smoothed
-// (when there is noise in this frequency bin).
-// Values closer to 0 indicate smoothed_power should take on the current
-// power level at this frequency bin (when there is speech in this
-// frequency bin).
-std::vector<float> SmoothingFactor(float max_smoothing,
-                                   const std::vector<float>& current_power_db,
-                                   const std::vector<float>& smoothed_power,
-                                   const std::vector<float>& noise_estimate) {
-  constexpr float kPowDiff = 0.3f;
-  // The smoothing correction factor approaches 0 as the current power value
-  // moves away from the previously calculated smoothed power, and is 1 when
-  // the two are equal.
-  float smoothing_correction = std::exp(-audio_dsp::Square(
-      (Average(smoothed_power) - Average(current_power_db)) / kPowDiff));
-
-  std::vector<float> smoothing_factor(noise_estimate.size());
-  for (int i = 0; i < smoothed_power.size(); ++i) {
-    smoothing_factor.at(i) =
-        max_smoothing * smoothing_correction *
-        std::exp(-audio_dsp::Square(
-            (smoothed_power.at(i) - noise_estimate.at(i)) / kPowDiff));
-  }
-
-  return smoothing_factor;
-}
+constexpr float kPowDiff = 0.3f;
+constexpr float kBoundFactor = 0.9f;
 
 }  // namespace
 
@@ -130,6 +73,7 @@ NoiseEstimator::NoiseEstimator(int num_samples_per_hop, int num_hops_per_update,
       num_hops_per_update_(num_hops_per_update),
       max_smoothing_(max_smoothing),
       bound_decay_factor_(bound_decay_factor),
+      log_num_features_(std::log(static_cast<double>(num_features))),
       squared_smoothed_power_(num_features),
       tmp_min_smoothed_power_(num_features),
       noise_estimate_(num_features, 0.f),
@@ -174,34 +118,86 @@ bool NoiseEstimator::ReceiveSamples(const absl::Span<const int16_t> samples) {
 
 void NoiseEstimator::UpdateNoiseEstimate(
     const std::vector<float>& current_power_db) {
+  const size_t num_features = current_power_db.size();
   // Only executed once, the first time |num_samples_per_hop_| samples have been
   // passed to |ReceiveSamples|.
   if (smoothed_power_.empty()) {
     smoothed_power_ = current_power_db;
-    for (int i = 0; i < current_power_db.size(); ++i) {
-      squared_smoothed_power_.at(i) = audio_dsp::Square(current_power_db.at(i));
+    for (size_t i = 0; i < num_features; ++i) {
+      squared_smoothed_power_[i] = audio_dsp::Square(current_power_db[i]);
     }
     tmp_min_smoothed_power_ = current_power_db;
   }
 
-  std::vector<float> smoothing_factor = SmoothingFactor(
-      max_smoothing_, current_power_db, smoothed_power_, noise_estimate_);
-  // |smoothed_power_| per frequency band =
-  //     |smoothing_factor| * |smoothed_power_| +
-  //     (1 - |smoothing_factor|) * |current_power_db|.
-  for (int i = 0; i < smoothed_power_.size(); ++i) {
-    smoothed_power_.at(i) =
-        smoothing_factor.at(i) * smoothed_power_.at(i) +
-        (1.f - smoothing_factor.at(i)) * current_power_db.at(i);
-    squared_smoothed_power_.at(i) =
-        smoothing_factor.at(i) * squared_smoothed_power_.at(i) +
-        (1.f - smoothing_factor.at(i)) *
-            audio_dsp::Square(current_power_db.at(i));
-  }
+  const float* cur_ptr = current_power_db.data();
+  float* sm_ptr = smoothed_power_.data();
+  float* sq_ptr = squared_smoothed_power_.data();
+  float* ne_ptr = noise_estimate_.data();
+  float* tmp_ptr = tmp_min_smoothed_power_.data();
+  float* nb_ptr = noise_bound_.data();
 
-  UpdateMinAndTemp(num_hops_received_, smoothed_power_, &noise_estimate_,
-                   &tmp_min_smoothed_power_);
-  ComputeBounds();
+  float sum_smoothed = 0.f;
+  float sum_current = 0.f;
+  for (size_t i = 0; i < num_features; ++i) {
+    sum_smoothed += sm_ptr[i];
+    sum_current += cur_ptr[i];
+  }
+  const float num_features_f = static_cast<float>(num_features);
+  const float smoothing_correction = std::exp(-audio_dsp::Square(
+      (sum_smoothed / num_features_f - sum_current / num_features_f) /
+      kPowDiff));
+  // Left-to-right float associativity matches
+  // |max_smoothing_ * smoothing_correction * exp(...)|.
+  const float smoothing_scale = max_smoothing_ * smoothing_correction;
+  const double log_num_features = log_num_features_;
+
+  // Fused single pass: compute per-bin smoothing factor, update smoothed and
+  // squared-smoothed power, update minimum statistics, and recompute bounds
+  // without allocating a temporary smoothing_factor vector or calling std::log
+  // per bin.
+  if (num_hops_received_ == 0) {
+    for (size_t i = 0; i < num_features; ++i) {
+      const float sm_old = sm_ptr[i];
+      const float sf =
+          smoothing_scale *
+          std::exp(-audio_dsp::Square((sm_old - ne_ptr[i]) / kPowDiff));
+      const float one_minus_sf = 1.f - sf;
+      const float cur = cur_ptr[i];
+      const float sm_new = sf * sm_old + one_minus_sf * cur;
+      const float sq_new =
+          sf * sq_ptr[i] + one_minus_sf * audio_dsp::Square(cur);
+      sm_ptr[i] = sm_new;
+      sq_ptr[i] = sq_new;
+
+      ne_ptr[i] = std::min(tmp_ptr[i], sm_new);
+      tmp_ptr[i] = sm_new;
+
+      const float noise_variance =
+          std::max<float>(0.f, sq_new - audio_dsp::Square(sm_new));
+      nb_ptr[i] = kBoundFactor * std::sqrt(noise_variance * log_num_features);
+    }
+  } else {
+    for (size_t i = 0; i < num_features; ++i) {
+      const float sm_old = sm_ptr[i];
+      const float sf =
+          smoothing_scale *
+          std::exp(-audio_dsp::Square((sm_old - ne_ptr[i]) / kPowDiff));
+      const float one_minus_sf = 1.f - sf;
+      const float cur = cur_ptr[i];
+      const float sm_new = sf * sm_old + one_minus_sf * cur;
+      const float sq_new =
+          sf * sq_ptr[i] + one_minus_sf * audio_dsp::Square(cur);
+      sm_ptr[i] = sm_new;
+      sq_ptr[i] = sq_new;
+
+      ne_ptr[i] = std::min(ne_ptr[i], sm_new);
+      tmp_ptr[i] = std::min(tmp_ptr[i], sm_new);
+
+      const float noise_variance =
+          std::max<float>(0.f, sq_new - audio_dsp::Square(sm_new));
+      nb_ptr[i] = kBoundFactor * std::sqrt(noise_variance * log_num_features);
+    }
+  }
 
   num_hops_received_ = (num_hops_received_ + 1) % num_hops_per_update_;
 }
@@ -209,14 +205,14 @@ void NoiseEstimator::UpdateNoiseEstimate(
 // The variance of non-smoothed noise is estimated and used to calculate the
 // upper bound of the noise bound.
 void NoiseEstimator::ComputeBounds() {
-  const float kBoundFactor = 0.9f;
-  for (int i = 0; i < smoothed_power_.size(); ++i) {
+  const size_t num_features = smoothed_power_.size();
+  const double log_num_features = log_num_features_;
+  for (size_t i = 0; i < num_features; ++i) {
     float noise_variance =
-        std::max<float>(0.f, squared_smoothed_power_.at(i) -
-                                 audio_dsp::Square(smoothed_power_.at(i)));
-    noise_bound_.at(i) =
-        kBoundFactor *
-        std::sqrt(noise_variance * std::log(noise_bound_.size()));
+        std::max<float>(0.f, squared_smoothed_power_[i] -
+                                 audio_dsp::Square(smoothed_power_[i]));
+    noise_bound_[i] =
+        kBoundFactor * std::sqrt(noise_variance * log_num_features);
   }
 }
 
