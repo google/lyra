@@ -125,6 +125,36 @@ TYPED_TEST(ConversionTest, Int16ToUnitScalarTestBoundariesMapToLimits) {
   EXPECT_EQ(kMinBoundary, -1.0);
 }
 
+TYPED_TEST(ConversionTest, VectorConversionsMatchScalarAcrossAllInt16) {
+  std::vector<int16_t> all_samples(65536);
+  for (int i = 0; i < 65536; ++i) {
+    all_samples[i] = static_cast<int16_t>(i - 32768);
+  }
+  const std::vector<TypeParam> unit =
+      Int16ToUnit<TypeParam>(absl::MakeConstSpan(all_samples));
+  ASSERT_EQ(unit.size(), all_samples.size());
+  for (size_t i = 0; i < all_samples.size(); ++i) {
+    const TypeParam expected = -static_cast<TypeParam>(all_samples[i]) /
+                               std::numeric_limits<int16_t>::min();
+    EXPECT_EQ(unit[i], expected);
+  }
+  const std::vector<int16_t> round_trip =
+      UnitToInt16<TypeParam>(absl::MakeConstSpan(unit));
+  EXPECT_EQ(round_trip, all_samples);
+
+  std::vector<TypeParam> scaled(all_samples.size());
+  for (size_t i = 0; i < all_samples.size(); ++i) {
+    scaled[i] =
+        static_cast<TypeParam>(all_samples[i]) * static_cast<TypeParam>(1.5);
+  }
+  const std::vector<int16_t> clipped =
+      ClipToInt16<TypeParam>(absl::MakeConstSpan(scaled));
+  ASSERT_EQ(clipped.size(), scaled.size());
+  for (size_t i = 0; i < scaled.size(); ++i) {
+    EXPECT_EQ(clipped[i], ClipToInt16Scalar<TypeParam>(scaled[i]));
+  }
+}
+
 }  // namespace
 }  // namespace codec
 }  // namespace chromemedia
