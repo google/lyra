@@ -78,6 +78,14 @@ TEST_F(PacketTest, MaxNumPacketBitsLargeEnough) {
                          kNumHeaderBitsTest, kNumQuantizedBitsTest));
 }
 
+TEST_F(PacketTest, NegativeOrOverflowingBitCountsReturnNullptr) {
+  EXPECT_EQ(nullptr, Packet<64>::Create(-1, 8));
+  EXPECT_EQ(nullptr, Packet<64>::Create(8, -1));
+  EXPECT_EQ(nullptr, Packet<64>::Create(-8, -8));
+  EXPECT_EQ(nullptr, Packet<64>::Create(INT_MAX, 1));
+  EXPECT_EQ(nullptr, Packet<64>::Create(1, INT_MAX));
+}
+
 TEST_F(PacketTest, PacketSize) {
   constexpr int kNumHeaderBitsTest = 7;
   constexpr int kNumQuantizedBitsTest = 52;
